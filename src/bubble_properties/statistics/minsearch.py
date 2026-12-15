@@ -54,6 +54,28 @@ def _chi_square_fun(fit_parameters, data):
     return chi_sq_tilde
 
 
+def _density_fit_parameters(shape_parameters, data):
+    """Solve the weighted least-squares amplitude for fixed shape parameters."""
+    func, _ = _DENSITY_FUNCS[data['distribution_name']]
+    sigma = np.maximum(1e-10, data['sigma'])
+    basis = func(np.r_[1.0, shape_parameters], data['x']) / sigma
+    scale = np.max(basis)
+    if scale == 0:
+        return np.r_[0.0, shape_parameters]
+    scaled_basis = basis / scale
+    with np.errstate(over='ignore', divide='ignore', invalid='ignore'):
+        amplitude = (scaled_basis @ (data['y'] / sigma)) / (scaled_basis @ scaled_basis)
+        amplitude /= scale
+    return np.r_[np.maximum(0.0, amplitude), shape_parameters]
+
+
+def _density_objective(shape_parameters, data):
+    parameters = _density_fit_parameters(shape_parameters, data)
+    if not np.all(np.isfinite(parameters)):
+        return 1e30
+    return _chi_square_fun(parameters, data)
+
+
 def minsearch(parameters, data, distribution_name, branch_name, minsearch_method):
     """
     Minimisation search for distribution fitting.
@@ -61,7 +83,8 @@ def minsearch(parameters, data, distribution_name, branch_name, minsearch_method
     Parameters
     ----------
     parameters : dict
-        Must contain 'low_bound' and 'high_bound' arrays.
+        Must contain 'low_bound' and 'high_bound' arrays for the shape
+        parameters. For density fits the amplitude is solved analytically.
     data : dict
         Must contain 'x', 'y', 'sigma' arrays.
     distribution_name : str
@@ -86,6 +109,11 @@ def minsearch(parameters, data, distribution_name, branch_name, minsearch_method
 
     low = np.asarray(parameters['low_bound'], dtype=float)
     high = np.asarray(parameters['high_bound'], dtype=float)
+    density_fit = branch_name == 'Density'
+    objective = _density_objective if density_fit else _chi_square_fun
+    if density_fit and distribution_name == 'Exponential':
+        # The exponential scale depends on location alone.
+        low, high = low[:1], high[:1]
 
     if minsearch_method == 'fmincon':
         bounds = list(zip(low, high))
@@ -101,7 +129,7 @@ def minsearch(parameters, data, distribution_name, branch_name, minsearch_method
 
             try:
                 result = minimize(
-                    _chi_square_fun, pstart, args=(data_fit,),
+                    objective, pstart, args=(data_fit,),
                     method='L-BFGS-B', bounds=bounds,
                     options={'ftol': 1e-15, 'gtol': 1e-15,
                              'maxiter': 2000, 'disp': False},
@@ -112,18 +140,17 @@ def minsearch(parameters, data, distribution_name, branch_name, minsearch_method
             except Exception:
                 continue
 
-        return best_p, best_chi
-
     elif minsearch_method == 'simplex':
-        p_best, chi_sq_best = simplex(
-            _chi_square_fun, len(low),
+        best_p, best_chi = simplex(
+            objective, len(low),
             additional_data=data_fit,
             low_boundary=low,
             high_boundary=high,
             do_plot=False,
         )
-        return p_best, chi_sq_best
-
     else:
         raise ValueError(f"Unknown minsearch method: '{minsearch_method}'. "
                          "Available: 'fmincon', 'simplex'.")
+    if density_fit:
+        best_p = _density_fit_parameters(best_p, data_fit)
+    return best_p, best_chi

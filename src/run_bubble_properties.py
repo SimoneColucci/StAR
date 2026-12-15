@@ -14,6 +14,9 @@ import matplotlib.pyplot as plt
 from .bubble_properties.check_input import check_input_properties
 from .bubble_properties.bubble_properties import bubble_properties
 from .bubble_properties.fractal_index import fractal_index
+from .bubble_properties.statistics.histogram_concordance import (
+    compare_acquisitions, interval_issue, sampling_measures,
+)
 
 
 def _load_equiv_diameter(filepath):
@@ -25,6 +28,69 @@ def _load_equiv_diameter(filepath):
         raise ValueError(f"Unsupported file format: '{ext}'. Use .csv")
     df = pd.read_csv(filepath)
     return df['EquivDiameter'].values.astype(float)
+
+
+def _analysis_groups(measure_data, sample):
+    """Load each acquisition once and expand incompatible groups before fitting."""
+    for i, filenames in enumerate(measure_data['input_file']):
+        types = measure_data['type'][i]
+        metadata = {
+            'Depth': np.array([sample['D'][i][j] if t == '3D' else 1.0
+                               for j, t in enumerate(types)]),
+            'Area': np.asarray(sample['crop_area'][i]),
+            'px2m': np.asarray(sample['px2m'][i]),
+        }
+        diameters = [_load_equiv_diameter(os.path.join(measure_data['input_dir'], name))
+                     for name in filenames]
+        sizes = [(np.pi / 4) * d**2 if t == '2D' else (np.pi / 6) * d**3
+                 for t, d in zip(types, diameters)]
+        positive = []
+        for name, values in zip(filenames, sizes):
+            nonzero = values[values > 0]
+            if (np.any(~np.isfinite(values)) or np.any(values < 0)
+                    or nonzero.size == 0 or nonzero.min() == nonzero.max()):
+                raise ValueError(f'{name}: at least two distinct positive particle sizes '
+                                 'and finite measurements are required.')
+            positive.append(nonzero)
+
+        split = False
+        diagnostic = None
+        group_names = measure_data.get('group_names')
+        group_name = (group_names[i] if group_names else None) or f'Group {i + 1}'
+        if len(filenames) > 1:
+            if len(set(types)) != 1:
+                raise ValueError(f'{group_name}: cannot combine different measurement types.')
+            minima = np.array([values.min() for values in positive])
+            maxima = np.array([values.max() for values in positive])
+            order = np.argsort(minima)
+            issue = interval_issue(minima[order], maxima[order])
+            if issue:
+                split = True
+                print(f'Warning: {group_name}: histograms analysed separately '
+                      f'({", ".join(filenames)}). Reason: {issue}.')
+            elif len(filenames) == 2:
+                _, measure = sampling_measures(metadata, positive, types[0] == '3Dstereo')
+                unit = 'm²' if types[0] == '2D' else 'm³'
+                if minima[order[1]] == maxima[order[0]]:
+                    boundary = minima[order[1]]
+                    diagnostic = 'Shared boundary. Concordance could not be assessed.'
+                    print(f'{group_name}: Combined fit at a shared boundary '
+                          f'({boundary:.6g} {unit}, {filenames[order[0]]} / '
+                          f'{filenames[order[1]]}). Concordance could not be assessed.')
+                else:
+                    details, diagnostic = compare_acquisitions(
+                        positive, measure, filenames, metadata['px2m'], unit,
+                    )
+                    print(f'{group_name}: Histograms combined. {details}')
+
+        selections = [[j] for j in range(len(filenames))] if split else [list(range(len(filenames)))]
+        for indices in selections:
+            names = [filenames[j] for j in indices]
+            label = f'{group_name} / {names[0]}' if split else group_name
+            yield (i, names, [types[j] for j in indices],
+                   {key: values[indices] for key, values in metadata.items()},
+                   [diameters[j] for j in indices], [sizes[j] for j in indices],
+                   label, split, diagnostic)
 
 
 def run_bubble_properties(measure_data, sample, method):
@@ -60,134 +126,56 @@ def run_bubble_properties(measure_data, sample, method):
     rd_stat = os.path.join(rd, 'Statistics')
     os.makedirs(rd_stat, exist_ok=True)
 
-    n_groups = len(measure_data['input_file'])
+    groups = list(_analysis_groups(measure_data, sample))
+    used_names = set()
+    for figure_index, group in enumerate(groups, 1):
+        i, filenames, mtype, sample_new, equiv_diams, bubble_dim, group_name, split, diagnostic = group
+        for filename in filenames:
+            print(f'\nStatistical analysis of {filename}\n')
 
-    # ---- Initialise result arrays (outside the loop) ------------------------
-    X2d    = np.zeros((4, n_groups))
-    X2e    = np.zeros((4, n_groups))
-    Alphad = np.zeros((4, n_groups))
-    Mud    = np.zeros((4, n_groups))
-    Mue    = np.zeros((4, n_groups))
-    Sigmad = np.zeros((4, n_groups))
-    Sigmae = np.zeros((4, n_groups))
+        numbers = [re.findall(r'\d+', os.path.basename(name)) for name in filenames]
+        num_str = '_'.join(str(int(parts[-1])) if parts else str(j)
+                           for j, parts in enumerate(numbers))
+        if split:
+            stem = os.path.splitext(os.path.basename(filenames[0]))[0]
+            safe_stem = re.sub(r'[^a-zA-Z0-9._-]+', '_', stem)
+            num_str = f'{num_str}_{safe_stem}'
+        if num_str in used_names:
+            base = num_str
+            suffix = figure_index
+            while num_str in used_names:
+                num_str = f'{base}_group_{suffix}'
+                suffix += 1
+        used_names.add(num_str)
 
-    # ---- Iterate over groups ------------------------------------------------
-    for i in range(n_groups):
-        n_files = len(measure_data['input_file'][i])
-
-        sample_new = {
-            'Depth': np.zeros(n_files),
-            'Area':  np.zeros(n_files),
-            'px2m':  np.zeros(n_files),
-        }
-        bubble_dim = [None] * n_files
-        equiv_diams = [None] * n_files
-        num_arr = np.zeros(n_files, dtype=int)
-        mtype = [''] * n_files
-
-        print()
-        for j in range(n_files):
-            fname = measure_data['input_file'][i][j]
-            filepath = os.path.join(measure_data['input_dir'], fname)
-
-            # extract trailing number from filename
-            nums = re.findall(r'\d+', filepath)
-            num_arr[j] = int(nums[-1]) if nums else j
-
-            print(f'Statistical analysis of {fname}')
-            print()
-
-            equiv_diam = _load_equiv_diameter(filepath)
-            equiv_diams[j] = equiv_diam
-
-            t = measure_data['type'][i][j]
-            if t == '3D':
-                sample_new['Depth'][j] = sample['D'][i][j]
-                bubble_dim[j] = (1.0 / 6.0) * np.pi * equiv_diam**3
-            elif t == '2D':
-                sample_new['Depth'][j] = 1.0
-                bubble_dim[j] = (np.pi / 4.0) * equiv_diam**2
-            elif t == '3Dstereo':
-                # Stereology reconstructs a 3-D size distribution from
-                # profiles observed on a 2-D section.  No physical sample
-                # depth is available from that correction, so keep the
-                # analysis normalized per unit section area.
-                sample_new['Depth'][j] = 1.0
-                bubble_dim[j] = (1.0 / 6.0) * np.pi * equiv_diam**3
-
-            sample_new['Area'][j] = sample['crop_area'][i][j]
-            sample_new['px2m'][j] = sample['px2m'][i][j]
-            mtype[j] = t
-
-        num_str = '_'.join(str(n) for n in num_arr)
-
-        (X2d[:, i], X2e[:, i], Alphad[:, i],
-         Mud[:, i], Mue[:, i],
-         Sigmad[:, i], Sigmae[:, i]) = bubble_properties(
-            bubble_dim, sample_new, method, rd_stat, i + 1, num_str, mtype,
-            measure_data.get('nbins_density', [16] * n_groups)[i],
-            measure_data.get('nbins_exceedance', [22] * n_groups)[i])
+        density_bins = measure_data.get('nbins_density')
+        exceedance_bins = measure_data.get('nbins_exceedance')
+        bubble_properties(
+            bubble_dim, sample_new, method, rd_stat, figure_index, num_str, mtype,
+            density_bins[i] if density_bins is not None else 16,
+            exceedance_bins[i] if exceedance_bins is not None else 22,
+        )
 
         fig_name = os.path.join(rd_stat, f'Statistics_{num_str}.png')
-        plt.figure(i + 1)
+        figure = plt.figure(figure_index)
+        if diagnostic or split:
+            figure.suptitle(f'{group_name}\n{diagnostic}' if diagnostic else group_name)
         plt.tight_layout()
         plt.savefig(fig_name, dpi=150, bbox_inches='tight')
 
-        best_fig = plt.figure(-(i + 1))
+        best_fig = plt.figure(-figure_index)
+        if diagnostic or split:
+            best_fig.suptitle(f'{group_name}\n{diagnostic}' if diagnostic else group_name)
         best_fig.tight_layout()
         best_fig.savefig(os.path.join(rd_stat, f'Statistics_best_fit_{num_str}.png'),
                          dpi=150, bbox_inches='tight')
 
         # ---- Fractal index (Otsuki, 1998) - optional --------------------
         if do_fractal:
-            group_name = measure_data.get('group_names', [None] * n_groups)[i] \
-                or f'Group {i + 1}'
             fractal_rows.append(fractal_index(
                 equiv_diams, sample_new['Area'], sample_new['px2m'],
                 group_name, num_str, rd_stat,
                 interactive_callback=fractal_callback))
-
-    '''# ---- Summary plots ------------------------------------------------------
-    colors = ['b', 'r', 'k', 'm']
-    labels = ['Exponential', 'Weibull', 'Normal', 'Logistic']
-    gi = np.arange(1, n_groups + 1)
-
-    # -- chi-square plot --
-    fig_x2, (ax1, ax2) = plt.subplots(2, 1, figsize=(4, 5.3))
-    fig_x2.patch.set_facecolor('white')
-    for k in range(4):
-        ax1.plot(gi, X2d[k, :], 'o-',  color=colors[k], markersize=10, label=labels[k])
-        ax2.plot(gi, X2e[k, :], '+--', color=colors[k], markersize=10, label=labels[k])
-    for ax in (ax1, ax2):
-        ax.set_ylabel('\u03C7\u00B2')   # χ²
-        ax.set_xlabel('Images')
-        ax.set_xlim(gi.min() - 0.2, gi.max() + 0.2)
-        ax.set_xticks(gi)
-    ax2.legend(fontsize=9)
-    fig_x2.tight_layout()
-    fig_x2.savefig(os.path.join(rd_stat, 'Statistics_X2.png'),
-                   dpi=150, bbox_inches='tight')
-
-    # -- parameters plot --
-    fig_p, (ax_a, ax_m, ax_s) = plt.subplots(3, 1, figsize=(4, 8))
-    fig_p.patch.set_facecolor('white')
-    for k in range(4):
-        ax_a.plot(gi, Alphad[k, :], 'o-', color=colors[k], markersize=10, label=labels[k])
-        ax_m.plot(gi, Mud[k, :],    'o-', color=colors[k], markersize=10)
-        ax_m.plot(gi, Mue[k, :],    '+--', color=colors[k], markersize=10)
-        ax_s.plot(gi, Sigmad[k, :], 'o-', color=colors[k], markersize=10)
-        ax_s.plot(gi, Sigmae[k, :], '+--', color=colors[k], markersize=10)
-    ax_a.set_ylabel('\u03B1')   # α
-    ax_m.set_ylabel('\u03BC')   # μ
-    ax_s.set_ylabel('\u03C3')   # σ
-    for ax in (ax_a, ax_m, ax_s):
-        ax.set_xlabel('Images')
-        ax.set_xlim(gi.min() - 0.2, gi.max() + 0.2)
-        ax.set_xticks(gi)
-    ax_a.legend(fontsize=9)
-    fig_p.tight_layout()
-    fig_p.savefig(os.path.join(rd_stat, 'Statistics_parameters.png'),
-                  dpi=150, bbox_inches='tight')'''
 
     # ---- Fractal index summary ---------------------------------------------
     if do_fractal and fractal_rows:

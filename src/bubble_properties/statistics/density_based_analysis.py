@@ -10,7 +10,38 @@ import matplotlib.pyplot as plt
 from .distributions import (
     exponential_density, weibull_density, normal_density, logistic_density,
 )
+from .histogram_concordance import sampling_measures
 from .minsearch import minsearch
+
+
+def _combine_histograms(log_sizes, bin_edges, minima, maxima, vtot, measure):
+    """Combine normalized counts over intervals with constant dataset coverage."""
+    limits = np.concatenate((minima, maxima))
+    edges = np.unique(np.concatenate((bin_edges, limits)))
+    sorted_sizes = [np.sort(values) for values in log_sizes]
+    widths = np.diff(bin_edges)
+    density = np.zeros_like(widths)
+    variance = np.zeros_like(widths)
+
+    for index, (left, right) in enumerate(zip(edges[:-1], edges[1:])):
+        eligible = np.flatnonzero((minima <= left) & (maxima >= right))
+        # A pair pools the independent counts and their exposures.
+        # Larger groups retain their existing priority rule.
+        if len(log_sizes) > 2:
+            eligible = eligible[[np.argmax(vtot[eligible])]]
+        # Count a shared edge on the right, and include the final maximum.
+        side = 'right' if index == len(edges) - 2 else 'left'
+        count = sum(
+            np.searchsorted(sorted_sizes[j], right, side=side)
+            - np.searchsorted(sorted_sizes[j], left, side='left')
+            for j in eligible
+        )
+        exposure = measure[eligible].sum()
+        bin_index = np.searchsorted(bin_edges, left, side='right') - 1
+        density[bin_index] += count / exposure
+        variance[bin_index] += count / exposure**2
+
+    return density / widths, np.sqrt(variance) / widths
 
 
 def density_based_analysis(v, sample_new, method, rd, idx, num, mtype,
@@ -47,17 +78,14 @@ def density_based_analysis(v, sample_new, method, rd, idx, num, mtype,
     # ---- Data: compute log10 of particle sizes (exclude zeros) --------------
     minima = np.zeros(Nm)
     log10v = [None] * Nm
-    sumv = np.zeros(Nm)
     for j in range(Nm):
         v_nozero = v[j][v[j] != 0]
         log10v[j] = np.log10(v_nozero)
         minima[j] = np.min(log10v[j])
-        sumv[j] = np.sum(v_nozero)
 
     # sort measurements from left (smaller) to right (larger)
     idx_sorted = np.argsort(minima)
     log10v = [log10v[k] for k in idx_sorted]
-    sumv = [sumv[k] for k in idx_sorted]
     mtype = [mtype[k] for k in idx_sorted]
 
     if len(set(mtype)) > 1:
@@ -97,65 +125,14 @@ def density_based_analysis(v, sample_new, method, rd, idx, num, mtype,
     bin_edges = np.linspace(all_vals.min(), all_vals.max(), nbins)
     bin_centers = bin_edges[:-1] + np.abs(np.diff(bin_edges)) / 2
 
-    # ---- Left / right edge limits of individual histograms ------------------
-    Il = np.zeros(Nm, dtype=int)
-    Ir = np.zeros(Nm, dtype=int)
-    for j in range(Nm):
-        min_j = np.min(log10v[j])
-        max_j = np.max(log10v[j])
-        Il[j] = np.where(bin_edges <= min_j)[0][-1]
-        Ir[j] = np.where(bin_edges >= max_j)[0][0]
-
-    # ---- Remove overlapping regions -----------------------------------------
-    Il_new = np.zeros(Nm, dtype=int)
-    Ir_new = np.zeros(Nm, dtype=int)
-    Il_new[0] = Il[0]
-    for j in range(1, Nm):
-        Il_new[j] = max(Ir[j - 1], Il[j])
-    Ir_new[:Nm - 1] = Il_new[1:]
-    Ir_new[Nm - 1] = Ir[-1]
-
     # ---- Combined histogram -------------------------------------------------
-    n_lin_array = []
-    sigma_array = []
-    Vtot = (np.array(sample_new['Depth'])
-            * np.array(sample_new['Area'])
-            * np.array(sample_new['px2m'])**2)
+    Vtot, normalization_measure = sampling_measures(sample_new, v, is_stereo)
     Vtot = Vtot[idx_sorted]
+    normalization_measure = normalization_measure[idx_sorted]
 
-    if is_stereo:
-        # Stereological sizes are reconstructed from 2-D profiles, but no
-        # physical sample depth is known.  Use the section area as the
-        # normalization measure, yielding an areal density of reconstructed
-        # particle volumes per log10(volume).
-        normalization_measure = Vtot
-    else:
-        normalization_measure = Vtot - sumv  # Melt/matrix volume or area
-
-    last_n = None
-    for j in range(Nm):
-        edges_j = bin_edges[Il_new[j]:Ir_new[j] + 1]   # +1: Python slicing
-        n, _ = np.histogram(log10v[j], bins=edges_j)
-
-        if n.size == 0:
-            raise ValueError(
-                f'Interval {j} contains no histogram bins.'
-            )
-
-        # Assign shared-edge values to the subsequent interval only.
-        if j < Nm - 1:
-            shared_edge = edges_j[-1]
-            boundary_mask = log10v[j] == shared_edge
-            n[-1] -= np.count_nonzero(boundary_mask)
-
-        diffs = np.diff(edges_j)
-        denominator = normalization_measure[j] * diffs
-        n_lin_array.append(n / denominator)
-        sigma_array.append(np.sqrt(np.maximum(0, n)) / denominator)
-        last_n = n
-
-    n_lin = np.concatenate(n_lin_array)
-    sigma = np.concatenate(sigma_array)
+    n_lin, sigma = _combine_histograms(
+        log10v, bin_edges, interval_min, interval_max, Vtot, normalization_measure,
+    )
 
     # ---- Normalise for computational efficiency -----------------------------
     Vnorm = np.mean(Vtot)
@@ -167,14 +144,11 @@ def density_based_analysis(v, sample_new, method, rd, idx, num, mtype,
         'y': n_lin_norm,
         'sigma': sigma * Vnorm,
     }
-    # Where last histogram has zero counts, set sigma to 1
-    zero_idx = np.where(last_n == 0)[0]
-    if len(zero_idx) > 0:
-        data['sigma'][zero_idx] = 1.0
+    data['sigma'][sigma == 0] = 1.0
 
     params = {
-        'low_bound':  np.array([n_lin_norm.min(), all_vals.min(), 1e-10]),
-        'high_bound': np.array([n_lin_norm.max(), all_vals.max(), 1.0]),
+        'low_bound':  np.array([all_vals.min(), 1e-10]),
+        'high_bound': np.array([all_vals.max(), 1.0]),
     }
 
     # ---- Fitting ------------------------------------------------------------
