@@ -54,7 +54,7 @@ def _analysis_groups(measure_data, sample):
             positive.append(nonzero)
 
         split = False
-        diagnostic = None
+        comparison_rows = ()
         group_names = measure_data.get('group_names')
         group_name = (group_names[i] if group_names else None) or f'Group {i + 1}'
         if len(filenames) > 1:
@@ -71,17 +71,11 @@ def _analysis_groups(measure_data, sample):
             elif len(filenames) == 2:
                 _, measure = sampling_measures(metadata, positive, types[0] == '3Dstereo')
                 unit = 'm²' if types[0] == '2D' else 'm³'
+                comparison_rows = compare_acquisitions(positive, measure, metadata['px2m'], unit)
                 if minima[order[1]] == maxima[order[0]]:
-                    boundary = minima[order[1]]
-                    diagnostic = 'Shared boundary. Concordance could not be assessed.'
-                    print(f'{group_name}: Combined fit at a shared boundary '
-                          f'({boundary:.6g} {unit}, {filenames[order[0]]} / '
-                          f'{filenames[order[1]]}). Concordance could not be assessed.')
+                    print(f'{group_name}: Combined fit at a shared boundary.')
                 else:
-                    details, diagnostic = compare_acquisitions(
-                        positive, measure, filenames, metadata['px2m'], unit,
-                    )
-                    print(f'{group_name}: Histograms combined. {details}')
+                    print(f'{group_name}: Histograms combined.')
 
         selections = [[j] for j in range(len(filenames))] if split else [list(range(len(filenames)))]
         for indices in selections:
@@ -90,7 +84,7 @@ def _analysis_groups(measure_data, sample):
             yield (i, names, [types[j] for j in indices],
                    {key: values[indices] for key, values in metadata.items()},
                    [diameters[j] for j in indices], [sizes[j] for j in indices],
-                   label, split, diagnostic)
+                   label, split, comparison_rows)
 
 
 def run_bubble_properties(measure_data, sample, method):
@@ -129,7 +123,7 @@ def run_bubble_properties(measure_data, sample, method):
     groups = list(_analysis_groups(measure_data, sample))
     used_names = set()
     for figure_index, group in enumerate(groups, 1):
-        i, filenames, mtype, sample_new, equiv_diams, bubble_dim, group_name, split, diagnostic = group
+        i, filenames, mtype, sample_new, equiv_diams, bubble_dim, group_name, split, comparison_rows = group
         for filename in filenames:
             print(f'\nStatistical analysis of {filename}\n')
 
@@ -154,18 +148,19 @@ def run_bubble_properties(measure_data, sample, method):
             bubble_dim, sample_new, method, rd_stat, figure_index, num_str, mtype,
             density_bins[i] if density_bins is not None else 16,
             exceedance_bins[i] if exceedance_bins is not None else 22,
+            comparison_rows=comparison_rows,
         )
 
         fig_name = os.path.join(rd_stat, f'Statistics_{num_str}.png')
         figure = plt.figure(figure_index)
-        if diagnostic or split:
-            figure.suptitle(f'{group_name}\n{diagnostic}' if diagnostic else group_name)
+        if comparison_rows or split:
+            figure.suptitle(group_name)
         plt.tight_layout()
         plt.savefig(fig_name, dpi=150, bbox_inches='tight')
 
         best_fig = plt.figure(-figure_index)
-        if diagnostic or split:
-            best_fig.suptitle(f'{group_name}\n{diagnostic}' if diagnostic else group_name)
+        if comparison_rows or split:
+            best_fig.suptitle(group_name)
         best_fig.tight_layout()
         best_fig.savefig(os.path.join(rd_stat, f'Statistics_best_fit_{num_str}.png'),
                          dpi=150, bbox_inches='tight')

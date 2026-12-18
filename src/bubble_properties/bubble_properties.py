@@ -24,7 +24,7 @@ from .statistics.exceedance_based_analysis import exceedance_based_analysis
 
 
 def bubble_properties(bubble_dim, sample_new, method, rd, idx, num, mtype,
-                      nbins_density=16, nbins_exceedance=22):
+                      nbins_density=16, nbins_exceedance=22, *, comparison_rows=()):
     """
     Run both density-based and exceedance-based statistical analysis.
 
@@ -34,6 +34,8 @@ def bubble_properties(bubble_dim, sample_new, method, rd, idx, num, mtype,
         Bin-edge grid size for the density-based histogram (default 16).
     nbins_exceedance : int, optional
         Bin-edge grid size for the exceedance-based histogram (default 22).
+    comparison_rows : sequence, optional
+        Shared size interval and density ratio rows for the Properties CSV.
 
     Returns
     -------
@@ -160,5 +162,6 @@ def bubble_properties(bubble_dim, sample_new, method, rd, idx, num, mtype,
         writer.writerow([])
         writer.writerow(['Property', 'Value', 'Unit'])
         writer.writerows(table_rows[2:])
+        writer.writerows(comparison_rows)
 
     return X2d, X2e, Alphad, Nud, Nue, Sigmad, Sigmae
