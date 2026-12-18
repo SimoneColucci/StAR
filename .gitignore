@@ -54,6 +54,13 @@ coverage.xml
 .hypothesis/
 .pytest_cache/
 cover/
+/test/**/*.png
+/test/**/*.csv
+/data/Measurements/PropertiesSynthetic/
+
+# Local Markdown documents
+*.md
+!/README.md
 
 # Translations
 *.mo

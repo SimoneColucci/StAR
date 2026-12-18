@@ -24,13 +24,12 @@ from src.bubble_properties.statistics.histogram_concordance import (
 from src.bubble_properties.statistics.minsearch import minsearch
 
 
-def generate_experiment():
-    measurement_dir = PROJECT_ROOT / 'data' / 'Measurements' / 'PropertiesSynthetic'
-    measurement_dir.mkdir(exist_ok=True)
-    true_density = 4e7
-    scale = 1e-8
+REMOVAL_LEVELS = (45, 35, 26, 20, 10, 0)
+
+
+def experiment_families(true_density, scale):
     location = np.log10(scale)
-    families = [
+    return [
         ('Exponential', expon(scale=scale), exponential_density,
          [true_density, location], 'Exponential'),
         ('Weibull', weibull_min(c=1.45, scale=scale), weibull_density,
@@ -40,13 +39,38 @@ def generate_experiment():
         ('Loglogistic', fisk(c=3, scale=scale), logistic_density,
          [true_density, location, 1/(3*np.log(10))], 'Logistic'),
     ]
+
+
+def fit_density(sizes, matrix, density_function, fit_name, grid):
+    logs = [np.log10(values) for values in sizes]
+    minima = np.array([values.min() for values in logs])
+    maxima = np.array([values.max() for values in logs])
+    total = matrix + np.array([values.sum() for values in sizes])
+    edges = np.linspace(minima.min(), maxima.max(), 16)
+    density, sigma = _combine_histograms(logs, edges, minima, maxima, total, matrix)
+    norm = total.mean()
+    sigma[sigma == 0] = 1/norm
+    params, chi2 = minsearch(
+        {'low_bound': [edges[0], 1e-10], 'high_bound': [edges[-1], 1.]},
+        {'x': (edges[1:]+edges[:-1])/2, 'y': density*norm, 'sigma': sigma*norm},
+        fit_name, 'Density', 'simplex',
+    )
+    params[0] /= norm
+    return density_function(params, grid), params, chi2
+
+
+def generate_experiment():
+    measurement_dir = PROJECT_ROOT / 'data' / 'Measurements' / 'PropertiesSynthetic'
+    measurement_dir.mkdir(exist_ok=True)
+    true_density = 4e7
+    scale = 1e-8
+    families = experiment_families(true_density, scale)
     limits = np.array([[.08, 1.3], [.45, 4.]])*scale
     matrix = np.array([1e-4, 1e-3])
     pixels = np.array([1e-6, 2e-6])
     exposure_names = ['high', 'low']
-    retentions = (55, 65, 74, 80, 90, 100)
     grid = np.linspace(np.log10(limits.min()), np.log10(limits.max()), 500)
-    colors = plt.cm.viridis(np.linspace(.1, .9, len(retentions)))
+    colors = plt.cm.viridis(np.linspace(.1, .9, len(REMOVAL_LEVELS)))
     records, inputs = [], []
 
     for family, distribution, density_function, truth, fit_name in families:
@@ -81,33 +105,24 @@ def generate_experiment():
                            color='#ffe7ac', alpha=.65, label='Shared')
                 ax.plot(grid, expected/1e7, '--', color='#222c38', label='True density')
                 ax.set_title(f'Loss at {magnification} magnification')
-                for retained, color in zip(retentions, colors):
+                for removed, color in zip(REMOVAL_LEVELS, colors):
                     sizes = base.copy()
-                    sizes[affected] = base[affected][(~shared[affected]) | (random_values[affected] < retained/100)]
+                    sizes[affected] = base[affected][(~shared[affected]) | (random_values[affected] < (100 - removed)/100)]
                     logs = [np.log10(values) for values in sizes]
                     minima = np.array([values.min() for values in logs])
                     maxima = np.array([values.max() for values in logs])
-                    total = matrix + np.array([values.sum() for values in sizes])
-                    edges = np.linspace(minima.min(), maxima.max(), 16)
-                    density, sigma = _combine_histograms(logs, edges, minima, maxima, total, matrix)
-                    norm = total.mean()
-                    sigma[sigma == 0] = 1/norm
-                    params, chi2 = minsearch(
-                        {'low_bound': [edges[0], 1e-10], 'high_bound': [edges[-1], 1.]},
-                        {'x': (edges[1:]+edges[:-1])/2, 'y': density*norm, 'sigma': sigma*norm},
-                        fit_name, 'Density', 'simplex',
+                    curve, params, chi2 = fit_density(
+                        sizes, matrix, density_function, fit_name, grid,
                     )
-                    params[0] /= norm
-                    curve = density_function(params, grid)
                     max_y = max(max_y, curve.max())
-                    ax.plot(grid, curve/1e7, color=color, label=f'{retained}% retained')
+                    ax.plot(grid, curve/1e7, color=color, label=f'{removed}% lost')
                     minimum, maximum = minima.max(), maxima.min()
                     counts = [np.count_nonzero((values >= minimum) & (values < maximum))
                               for values in logs]
                     ratio, ci_low, ci_high = density_ratio_interval(counts, matrix)
                     _, caption = compare_acquisitions(sizes, matrix, exposure_names, pixels, 'm²')
                     record = dict(family=family, overlap=overlap.lower(), affected_magnification=magnification,
-                                  retained_percent=retained, overlap_log_width=maximum-minimum,
+                                  removed_percent=removed, overlap_log_width=maximum-minimum,
                                   high_count=counts[0], low_count=counts[1], ratio_high_low=ratio,
                                   ci95_lower=ci_low, ci95_upper=ci_high, diagnostic=caption.splitlines()[0],
                                   fitted_number_density=params[0], fitted_location=params[1],
@@ -117,7 +132,9 @@ def generate_experiment():
                         record['fitted_sigma'] = params[2]
                     records.append(record)
                     for j, exposure_name in enumerate(exposure_names):
-                        tag = f'{retained}' if j == affected else '100'
+                        removed_percent = removed if j == affected else 0
+                        # Preserve the existing measurement file identifiers.
+                        tag = 100 - removed_percent
                         name = f'measurementsTable_{family}_{overlap.lower()}_{exposure_name}_{tag}_00{j+1}.csv'
                         destination = measurement_dir / name
                         if not any(item['file'] == name for item in inputs):
@@ -125,38 +142,43 @@ def generate_experiment():
                                 destination, index=False,
                             )
                             inputs.append(dict(file=name, family=family, overlap=overlap.lower(),
-                                               magnification=exposure_name, retained_percent=int(tag),
-                                               type='2D', px2m=pixels[j], crop_area=total[j]/pixels[j]**2,
+                                               magnification=exposure_name, removed_percent=removed_percent,
+                                               type='2D', px2m=pixels[j],
+                                               crop_area=(matrix[j] + sizes[j].sum())/pixels[j]**2,
                                                matrix_area_m2=matrix[j]))
         fig.suptitle(f'{family} · combined density fits')
         axes[0, 0].legend(frameon=False, ncol=2, fontsize=8)
         axes[0, 0].set_ylim(0, 1.08*max_y/1e7)
         fig.supxlabel('log₁₀ particle area (m²)')
         fig.supylabel('Number density (×10⁷ per m² of matrix per log₁₀ interval)')
-        fig.savefig(HERE / f'{family}_retained_full_and_half_overlap.png', dpi=160)
+        fig.savefig(HERE / f'{family}_distributions_combined.png', dpi=160)
         plt.close(fig)
 
     result = pd.DataFrame(records)
-    assert len(result) == len(families)*2*2*len(retentions)
+    assert len(result) == len(families)*2*2*len(REMOVAL_LEVELS)
     assert np.isfinite(result['relative_curve_rmse']).all()
-    result.to_csv(HERE / 'Fitting_retention_results.csv', index=False)
-    pd.DataFrame(inputs).to_csv(measurement_dir / 'Sample.csv', index=False)
+    result.rename(columns={'removed_percent': 'lost_percent'}).to_csv(
+        HERE / 'Fitting_combined.csv', index=False,
+    )
+    pd.DataFrame(inputs).rename(columns={'removed_percent': 'lost_percent'}).to_csv(
+        measurement_dir / 'Sample.csv', index=False,
+    )
 
     fig, axes = plt.subplots(2, 2, figsize=(10, 7), sharex=True, layout='constrained')
     for ax, (family, *_rest) in zip(axes.flat, families):
         for (overlap, magnification), series in result[result.family == family].groupby(
                 ['overlap', 'affected_magnification']):
-            width_label = '100% width' if overlap == 'full' else '50% width'
-            ax.plot(series.retained_percent, 100*series.relative_curve_rmse, marker='o',
+            overlap_label = '100% shared' if overlap == 'full' else '50% shared'
+            ax.plot(series.removed_percent, 100*series.relative_curve_rmse, marker='o',
                     color='#23669a' if magnification == 'high' else '#aa4538',
                     linestyle='-' if overlap == 'full' else '--',
-                    label=f'{width_label} · {magnification} magnification')
+                    label=f'{overlap_label} · {magnification} magnification loss')
         ax.set_title(family)
         ax.grid(axis='y', alpha=.2)
     axes[0, 0].legend(frameon=False, fontsize=8)
-    fig.supxlabel('Particles retained in shared range (%)')
+    fig.supxlabel('Particles lost from shared range (%)')
     fig.supylabel('Relative curve RMSE (%)')
-    fig.savefig(HERE / 'Fitting_error_by_retention.png', dpi=160)
+    fig.savefig(HERE / 'Fitting_error_combined.png', dpi=160)
     plt.close(fig)
 
 
