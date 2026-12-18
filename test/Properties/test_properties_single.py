@@ -66,7 +66,7 @@ def plot(results):
                                     for level in REMOVAL_LEVELS])
     axes[0, 0].legend(frameon=False, title='Particle loss')
     fig.supxlabel('Particles lost (%)')
-    fig.supylabel('Relative curve error (%)')
+    fig.supylabel('Relative error (%)')
     fig.savefig(HERE / 'Fitting_error_single.png', dpi=160)
     plt.close(fig)
 

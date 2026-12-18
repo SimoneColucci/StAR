@@ -19,7 +19,7 @@ from src.bubble_properties.statistics.distributions import (
     exponential_density, logistic_density, normal_density, weibull_density,
 )
 from src.bubble_properties.statistics.histogram_concordance import (
-    compare_acquisitions, density_ratio_interval,
+    density_ratio_interval,
 )
 from src.bubble_properties.statistics.minsearch import minsearch
 
@@ -120,11 +120,10 @@ def generate_experiment():
                     counts = [np.count_nonzero((values >= minimum) & (values < maximum))
                               for values in logs]
                     ratio, ci_low, ci_high = density_ratio_interval(counts, matrix)
-                    _, caption = compare_acquisitions(sizes, matrix, exposure_names, pixels, 'm²')
                     record = dict(family=family, overlap=overlap.lower(), affected_magnification=magnification,
                                   removed_percent=removed, overlap_log_width=maximum-minimum,
                                   high_count=counts[0], low_count=counts[1], ratio_high_low=ratio,
-                                  ci95_lower=ci_low, ci95_upper=ci_high, diagnostic=caption.splitlines()[0],
+                                  ci95_lower=ci_low, ci95_upper=ci_high,
                                   fitted_number_density=params[0], fitted_location=params[1],
                                   reduced_chi_square=chi2,
                                   relative_curve_rmse=np.linalg.norm(curve-expected)/np.linalg.norm(expected))
@@ -177,7 +176,7 @@ def generate_experiment():
         ax.grid(axis='y', alpha=.2)
     axes[0, 0].legend(frameon=False, fontsize=8)
     fig.supxlabel('Particles lost from shared range (%)')
-    fig.supylabel('Relative curve RMSE (%)')
+    fig.supylabel('Relative error (%)')
     fig.savefig(HERE / 'Fitting_error_combined.png', dpi=160)
     plt.close(fig)
 
