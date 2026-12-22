@@ -10,7 +10,7 @@ import matplotlib.pyplot as plt
 from .distributions import (
     exponential_density, weibull_density, normal_density, logistic_density,
 )
-from .histogram_concordance import sampling_measures
+from .histogram_concordance import interval_issue, sampling_measures
 from .minsearch import minsearch
 
 
@@ -23,16 +23,11 @@ def _combine_histograms(log_sizes, bin_edges, minima, maxima, vtot, measure):
     density = np.zeros_like(widths)
     variance = np.zeros_like(widths)
 
-    for index, (left, right) in enumerate(zip(edges[:-1], edges[1:])):
+    for left, right in zip(edges[:-1], edges[1:]):
         eligible = np.flatnonzero((minima <= left) & (maxima >= right))
-        # A pair pools the independent counts and their exposures.
-        # Larger groups retain their existing priority rule.
-        if len(log_sizes) > 2:
-            eligible = eligible[[np.argmax(vtot[eligible])]]
-        # Count a shared edge on the right, and include the final maximum.
-        side = 'right' if index == len(edges) - 2 else 'left'
+        # Use half-open intervals except at each dataset's own maximum.
         count = sum(
-            np.searchsorted(sorted_sizes[j], right, side=side)
+            np.searchsorted(sorted_sizes[j], right, side='right' if right == maxima[j] else 'left')
             - np.searchsorted(sorted_sizes[j], left, side='left')
             for j in eligible
         )
@@ -95,30 +90,12 @@ def density_based_analysis(v, sample_new, method, rd, idx, num, mtype,
         )
     is_stereo = mtype[0] == '3Dstereo'
 
-    # ---- Validate interval ordering ----------------------------------------
-    # The subsequent overlap-removal logic assumes intervals that are:
-    #   1. connected (no gaps);
-    #   2. not nested inside one another.
+    # Nested intervals are valid as long as their union has no gaps.
     interval_min = np.array([np.min(values) for values in log10v])
     interval_max = np.array([np.max(values) for values in log10v])
-
-    for j in range(1, Nm):
-        if interval_min[j] > interval_max[j - 1]:
-            raise ValueError(
-                'Cannot fit density model: a gap exists between '
-                f'intervals {j - 1} and {j} '
-                f'([{interval_min[j - 1]}, {interval_max[j - 1]}] and '
-                f'[{interval_min[j]}, {interval_max[j]}]).'
-            )
-
-        if interval_max[j] <= interval_max[j - 1]:
-            raise ValueError(
-                'Cannot fit density model: interval '
-                f'{j} is contained in (or has the same right edge as) '
-                f'interval {j - 1} '
-                f'([{interval_min[j - 1]}, {interval_max[j - 1]}] and '
-                f'[{interval_min[j]}, {interval_max[j]}]).'
-            )
+    issue = interval_issue(interval_min, interval_max)
+    if issue:
+        raise ValueError(f'Cannot fit density model: {issue}.')
 
     # ---- Define bins --------------------------------------------------------
     all_vals = np.concatenate(log10v)

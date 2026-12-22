@@ -25,12 +25,8 @@ def sampling_measures(sample, sizes, is_stereo):
 
 def interval_issue(minima, maxima):
     """Check ranges already sorted by their minimum."""
-    if np.any(minima[1:] > maxima[:-1]):
+    if np.any(minima[1:] > np.maximum.accumulate(maxima)[:-1]):
         return 'no shared size interval (a positive gap)'
-    if np.any((minima[1:] == minima[:-1]) | (maxima[1:] <= maxima[:-1])):
-        return 'nested size intervals or identical range endpoints'
-    if len(minima) > 2 and np.any(minima[1:] == maxima[:-1]):
-        return 'touching endpoints in a group with more than two acquisitions'
     return None
 
 

@@ -98,7 +98,7 @@ def run_bubble_properties(measure_data, sample, method):
         type (list of list of str).
         Optionally nbins_density / nbins_exceedance (list of int, one per
         group) setting the bin-edge grid size of each analysis
-        (defaults 16 and 22).
+        (default 16 for both).
     sample : dict
         px2m, crop_area (list of list of float).
         Optionally D (list of list of float) for 3-D measurements.
@@ -147,7 +147,7 @@ def run_bubble_properties(measure_data, sample, method):
         bubble_properties(
             bubble_dim, sample_new, method, rd_stat, figure_index, num_str, mtype,
             density_bins[i] if density_bins is not None else 16,
-            exceedance_bins[i] if exceedance_bins is not None else 22,
+            exceedance_bins[i] if exceedance_bins is not None else 16,
             comparison_rows=comparison_rows,
         )
 

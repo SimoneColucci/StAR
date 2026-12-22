@@ -183,3 +183,54 @@ def generate_experiment():
 
 if __name__ == '__main__':
     generate_experiment()
+
+
+def test_pooled_density_and_uncertainty():
+    for n in (1, 2, 3, 5):
+        logs = [np.array([0., 1., 2.])] * n
+        measure = np.arange(1., n + 1)
+        density, sigma = _combine_histograms(
+            logs, np.array([0., 2.]), np.zeros(n), np.full(n, 2.),
+            measure, measure,
+        )
+        np.testing.assert_allclose(density, 3*n / (2*measure.sum()))
+        np.testing.assert_allclose(sigma, np.sqrt(3*n) / (2*measure.sum()))
+
+
+def test_partial_triple_overlap():
+    logs = [np.array([0., 1.5, 3.]), np.array([1., 2.5, 4.]),
+            np.array([2., 2.5, 5.])]
+    measure = np.array([1., 2., 4.])
+    density, sigma = _combine_histograms(
+        logs, np.array([0., 5.]), np.array([0., 1., 2.]),
+        np.array([3., 4., 5.]), measure, measure,
+    )
+    counts = np.array([1, 2, 4, 1, 1])
+    exposure = np.array([1., 3., 7., 6., 4.])
+    np.testing.assert_allclose(density, np.sum(counts / exposure) / 5)
+    np.testing.assert_allclose(sigma, np.sqrt(np.sum(counts / exposure**2)) / 5)
+
+
+def test_nested_exceedance():
+    from unittest.mock import patch
+    from src.bubble_properties.statistics.exceedance_based_analysis import (
+        exceedance_based_analysis,
+    )
+    from src.bubble_properties.statistics.histogram_concordance import interval_issue
+
+    assert interval_issue(np.array([0, 1, 3]), np.array([4, 2, 5])) is None
+    assert interval_issue(np.array([0, 1, 5]), np.array([4, 2, 6])) is not None
+
+    # Two identical acquisitions nested inside the wider one.
+    sizes = [np.array([10., 100.]), 10.**np.array([0., 1.5, 3.]),
+             np.array([10., 100.])]
+    sample = dict(Depth=np.ones(3), Area=np.array([2., 1., 2.]), px2m=np.ones(3))
+    with patch(exceedance_based_analysis.__module__ + '.minsearch',
+               side_effect=StopIteration) as fit:
+        with np.testing.assert_raises(StopIteration):
+            exceedance_based_analysis(sizes, sample, {'minsearch': 'simplex'},
+                                      '.', 1, '1', ['3Dstereo']*3, nbins=4)
+    data = fit.call_args.args[1]
+    # Counts [1, 5, 1] over areas [1, 5, 1] give equal contributions.
+    np.testing.assert_allclose(data['y'], [1., 2/3, 1/3])
+    np.testing.assert_allclose(data['sigma'][1], np.sqrt((1/3)**2*1.2 + (2/3)**2)/3)

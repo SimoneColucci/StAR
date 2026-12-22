@@ -35,7 +35,7 @@ measure_data = {
     'group_names': ['CataclasiteA'],
     # bin-edge grid size of the density / exceedance histograms, per group
     'nbins_density': [16],
-    'nbins_exceedance': [22],
+    'nbins_exceedance': [16],
     # output directory
     'output_dir': '../output',
 }

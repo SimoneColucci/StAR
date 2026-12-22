@@ -457,7 +457,7 @@ def new_group(name):
         'name': name,
         'images': [],
         'nbins_density': 16,     # bin-edge grid size, density analysis
-        'nbins_exceedance': 22,  # bin-edge grid size, exceedance analysis
+        'nbins_exceedance': 16,  # bin-edge grid size, exceedance analysis
     }
 
 
@@ -1260,7 +1260,7 @@ class EditGroupDialog(tk.Toplevel):
         ttk.Label(self, text='N bins exceedance:').grid(
             row=2, column=0, sticky='e', **pad)
         self._nbins_e = tk.StringVar(
-            value=str(group.get('nbins_exceedance', 22)))
+            value=str(group.get('nbins_exceedance', 16)))
         ttk.Entry(self, textvariable=self._nbins_e, width=18).grid(
             row=2, column=1, sticky='w', **pad)
 
@@ -1393,7 +1393,7 @@ class PropertiesTab(GroupTreeTab):
                         'group_names': group_names,
                         'nbins_density': [int(g.get('nbins_density', 16))
                                           for g in valid],
-                        'nbins_exceedance': [int(g.get('nbins_exceedance', 22))
+                        'nbins_exceedance': [int(g.get('nbins_exceedance', 16))
                                              for g in valid]}
         sample = {'px2m': px2m, 'crop_area': crop_area}
         if has_depth:
